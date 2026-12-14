@@ -1,0 +1,166 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // Global Safety Net (Default Deny)
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core Primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    function isValidOptionalString(data, field, maxLen) {
+      return !(field in data) || (data[field] is string && data[field].size() <= maxLen);
+    }
+
+    // Validation Blueprint: ApplicantProfile (/users/{userId})
+    function isValidApplicantProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'stateUt', 'applicantCategory', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'phone', 'stateUt', 'district', 'applicantCategory', 'createdAt', 'updatedAt'])
+        && data.uid == request.auth.uid
+        && data.uid == userId
+        && isValidId(data.uid)
+        && isValidString(data.fullName, 1, 120)
+        && isValidString(data.email, 3, 160)
+        && isValidOptionalString(data, 'phone', 40)
+        && isValidString(data.stateUt, 2, 80)
+        && isValidOptionalString(data, 'district', 80)
+        && isValidString(data.applicantCategory, 2, 50)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: DocumentPacket (/packets/{packetId})
+    function isValidDocumentPacket(data, packetId) {
+      return data.keys().hasAll([
+          'packetId', 'ownerId', 'schemeId', 'schemeTitle', 'ministryOrDept',
+          'stateUt', 'applicantName', 'applicantCategory', 'officialPortal',
+          'governmentGuidelines', 'requiredDocs', 'arrangedFiles', 'excludedFiles',
+          'missingDocs', 'readinessSummary', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'packetId', 'ownerId', 'schemeId', 'schemeTitle', 'ministryOrDept',
+          'stateUt', 'applicantName', 'applicantCategory', 'officialPortal',
+          'governmentGuidelines', 'requiredDocs', 'arrangedFiles', 'excludedFiles',
+          'missingDocs', 'readinessSummary', 'status', 'createdAt', 'updatedAt'
+        ])
+        && data.packetId == packetId
+        && isValidId(data.packetId)
+        && data.ownerId == request.auth.uid
+        && isValidId(data.ownerId)
+        && isValidId(data.schemeId)
+        && isValidString(data.schemeTitle, 2, 180)
+        && isValidString(data.ministryOrDept, 2, 160)
+        && isValidString(data.stateUt, 2, 80)
+        && isValidString(data.applicantName, 1, 120)
+        && isValidString(data.applicantCategory, 2, 50)
+        && isValidString(data.officialPortal, 0, 120)
+        && isValidString(data.governmentGuidelines, 0, 2000)
+        && data.requiredDocs is list
+        && data.requiredDocs.size() >= 1
+        && data.requiredDocs.size() <= 20
+        && data.requiredDocs[0] is map
+        && data.arrangedFiles is list
+        && data.arrangedFiles.size() <= 15
+        && (data.arrangedFiles.size() == 0 || data.arrangedFiles[0] is map)
+        && data.excludedFiles is list
+        && data.excludedFiles.size() <= 15
+        && (data.excludedFiles.size() == 0 || data.excludedFiles[0] is map)
+        && data.missingDocs is list
+        && data.missingDocs.size() <= 20
+        && (data.missingDocs.size() == 0 || data.missingDocs[0] is string)
+        && isValidString(data.readinessSummary, 0, 1000)
+        && data.status in ['checklist_ready', 'arranged', 'submitted']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // /users/{userId}: Private PII Profile (Strictly Owner-Only)
+    match /users/{userId} {
+      allow get: if isSignedIn() && isValidId(userId) && request.auth.uid == userId;
+      allow list: if false;
+      allow create: if isVerified()
+        && isValidId(userId)
+        && isValidApplicantProfile(incoming(), userId)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(userId)
+        && isValidApplicantProfile(incoming(), userId)
+        && existing().uid == request.auth.uid
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly([
+          'fullName', 'email', 'phone', 'stateUt', 'district', 'applicantCategory', 'updatedAt',
+          'address', 'jurisdiction', 'taxIdLast4', 'entityType'
+        ]);
+      allow delete: if false;
+    }
+
+    // /packets/{packetId}: Indian Govt Scheme Checklists & Arranged Upload Records
+    match /packets/{packetId} {
+      allow get: if isSignedIn() && isValidId(packetId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+      allow create: if isVerified()
+        && isValidId(packetId)
+        && isValidDocumentPacket(incoming(), packetId)
+        && incoming().status in ['checklist_ready', 'arranged']
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerified()
+        && isValidId(packetId)
+        && isValidDocumentPacket(incoming(), packetId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'submitted'
+        && incoming().ownerId == existing().ownerId
+        && incoming().packetId == existing().packetId
+        && incoming().schemeId == existing().schemeId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update arranged/excluded/missing upload results
+          (
+            incoming().status in ['checklist_ready', 'arranged']
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'arrangedFiles', 'excludedFiles', 'missingDocs', 'readinessSummary', 'status', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Mark packet as submitted (terminal state)
+          (
+            existing().status == 'arranged'
+            && incoming().status == 'submitted'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
+          )
+        );
+      allow delete: if isVerified()
+        && isValidId(packetId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'submitted';
+    }
+  }
+}

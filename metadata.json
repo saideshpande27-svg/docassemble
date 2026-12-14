@@ -1,0 +1,6 @@
+{
+  "name": "CivicDraft",
+  "description": "AI-powered government and public scheme document assembly platform that matches regulations, compiles verified paperwork from applicant details, and processes filing payments.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
